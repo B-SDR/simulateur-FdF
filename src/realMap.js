@@ -298,6 +298,7 @@ export async function loadRealTerrain(options = {}) {
         const dy = ((south - latMin) / latSpan) * S;
         const dh = ((north - latMin) / latSpan) * S - dy;
         drawFlipped(t.bmp, dx, dy, dw, dh);
+        t.bmp.close && t.bmp.close();
         orthoOk++;
       } catch (err) {
         console.warn('tuile ortho manquante:', tx, ty);
@@ -313,6 +314,7 @@ export async function loadRealTerrain(options = {}) {
     clcData = await fetchWmsRaster(
       [mx0, my0, mx0 + mercW, my0 + mercH], gridN * 2, gridN * 2
     );
+    clcData.bmp && clcData.bmp.close && clcData.bmp.close();
   } catch (err) {
     console.warn('CLC indisponible, repli sur orthophoto uniquement:', err.message);
   }
