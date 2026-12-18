@@ -59,6 +59,7 @@ export function chooseZoom(mercSpan) {
 export const KIND = {
   UNKNOWN: 0, WATER: 1, URBAN: 2, AGRI: 3, GRASS: 4, SHRUB: 5,
   FOREST_LEAF: 6, FOREST_PINE: 7, FOREST_MIXED: 8, ROCK: 9, BURNT: 10,
+  ROAD: 11, PYRO: 12,
 };
 
 export const KIND_COLORS = {
@@ -73,6 +74,8 @@ export const KIND_COLORS = {
   [KIND.FOREST_MIXED]: [0.3, 0.94, 0.15],
   [KIND.ROCK]: [0.85, 0.85, 0.85],
   [KIND.BURNT]: [0.8, 0.95, 0.8],
+  [KIND.ROAD]: [0.23, 0.23, 0.26],
+  [KIND.PYRO]: [0.55, 0.62, 0.4],
 };
 
 const CLC_TABLE = [

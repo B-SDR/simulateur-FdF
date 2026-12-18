@@ -48,6 +48,33 @@
     }
     @keyframes pulse { from { opacity: 0.6; } to { opacity: 1; } }
     .lil-gui { --background-color: rgba(20, 16, 12, 0.85) !important; }
+    #hud {
+      position: fixed; bottom: 18px; right: 18px;
+      display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+      user-select: none; pointer-events: none;
+      color: #f5ead9;
+    }
+    #compass {
+      width: 64px; height: 64px; border-radius: 50%;
+      background: rgba(20, 16, 12, 0.72);
+      border: 1px solid rgba(255, 200, 140, 0.35);
+      backdrop-filter: blur(4px);
+    }
+    #compass-needle { transform-origin: 32px 32px; }
+    #scale-box {
+      background: rgba(20, 16, 12, 0.72);
+      border: 1px solid rgba(255, 200, 140, 0.35);
+      border-radius: 8px; padding: 6px 10px 5px;
+      backdrop-filter: blur(4px);
+      text-align: center;
+    }
+    #scale-bar { height: 4px; background: #f5ead9; border-radius: 2px; margin: 0 auto 3px; position: relative; }
+    #scale-bar::before, #scale-bar::after {
+      content: ''; position: absolute; top: -3px; width: 2px; height: 10px; background: #f5ead9;
+    }
+    #scale-bar::before { left: 0; }
+    #scale-bar::after { right: 0; }
+    #scale-label { font-size: 12px; line-height: 1; }
   </style>
   <script type="importmap">
   {
@@ -62,7 +89,17 @@
   <div id="stats">Surface brûlée : <b>0.0 %</b><br>Foyers actifs : <b>0</b><br>Temps simulé : <b>00:00</b></div>
   <div id="hint">Cliquez sur le terrain pour allumer un feu — molette / clic droit pour naviguer</div>
   <div id="loading" class="hidden"><div id="loading-box"><span id="loading-msg">Téléchargement…</span></div></div>
+  <div id="hud">
+    <svg id="compass" viewBox="0 0 64 64">
+      <g id="compass-needle">
+        <polygon points="32,7 27,32 37,32" fill="#e05b3b" />
+        <polygon points="32,57 27,32 37,32" fill="#f5ead9" />
+        <text x="32" y="20" text-anchor="middle" font-size="9" fill="#f5ead9" transform="translate(0,-9)">N</text>
+      </g>
+    </svg>
+    <div id="scale-box"><div id="scale-bar"></div><span id="scale-label">100 m</span></div>
+  </div>
   <!-- incrémenter v= à chaque mise à jour pour contourner le cache navigateur/CDN -->
-  <script type="module" src="./src/main.js?v=5"></script>
+  <script type="module" src="./src/main.js?v=6"></script>
 </body>
 </html>

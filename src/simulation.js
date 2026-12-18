@@ -1,3 +1,5 @@
+import { KIND } from './realMap.js';
+
 export const State = { UNBURNED: 0, BURNING: 1, BURNED: 2 };
 
 const MOORE = [
@@ -64,12 +66,58 @@ export class FireSimulation {
     this.setHumidity(options.humidity ?? 0.38);
     this.setWind(options.windDirection ?? 0, options.windSpeed ?? 15);
     this.vegetation = options.vegetation ?? 0.75;
+    this.spotting = options.spotting ?? true;
     this._rng = mulberry32(options.seed ?? 1337);
     this._generate(options.seed ?? 1337, {
       heightM: options.realHeightM || null,
       fuel: options.realFuel || null,
       water: options.realWater || null,
+      kind: options.realKind || null,
     });
+  }
+
+  /** Peint une cellule (éditeur bac à sable) : type d'occupation + combustible. */
+  paintCell(k, kind, fuel) {
+    if (k < 0 || k >= this.cells) return;
+    if (this.state[k] !== State.UNBURNED) return;
+    if (!this.kind) this.kind = new Uint8Array(this.cells);
+    this.kind[k] = kind;
+    if (this.water && this.water[k] && fuel > 0) this.water[k] = 0;
+    this.fuelNoise[k] = fuel;
+    const f = clamp01(fuel * this.vegetation * 1.35);
+    this.fuel0[k] = f;
+    this.fuel[k] = f;
+  }
+
+  /** Élève (d > 0) ou abaisse (d < 0) une cellule, en unités normalisées 0..1. */
+  shiftCellHeight(k, d) {
+    if (k < 0 || k >= this.cells) return;
+    this.height[k] = clamp01(this.height[k] + d);
+    this._applyMoisture();
+  }
+
+  /** Sauvegarde l'état du terrain avant édition (types, combustibles, relief). */
+  beginEditBackup() {
+    const S = this.cells;
+    this._backup = {
+      fuel0: this.fuel0.slice(),
+      kind: this.kind ? this.kind.slice() : null,
+      height: this.height.slice(),
+    };
+  }
+
+  /** Restaure le terrain tel qu'avant les retouches de l'éditeur. */
+  restoreEdit() {
+    if (!this._backup) return;
+    const S = this.cells;
+    this.fuel0.set(this._backup.fuel0);
+    this.height.set(this._backup.height);
+    if (this._backup.kind) {
+      if (!this.kind) this.kind = new Uint8Array(S);
+      this.kind.set(this._backup.kind);
+    }
+    for (let k = 0; k < S; k++) if (this.state[k] === State.UNBURNED) this.fuel[k] = this.fuel0[k];
+    this._applyMoisture();
   }
 
   get cells() {
@@ -113,6 +161,7 @@ export class FireSimulation {
     this.fuel0 = new Float32Array(S);
     this.fuel = new Float32Array(S);
     this.state = new Uint8Array(S);
+    this.kind = new Uint8Array(S);
     this.moisture = new Float32Array(S);
     this.burnLeft = new Int16Array(S);
     this._prob = new Float32Array(S);
@@ -128,6 +177,7 @@ export class FireSimulation {
       for (let k = 0; k < S; k++) {
         this.height[k] = (real.heightM[k] - hMin) / this.elevationRange;
         this.fuelNoise[k] = real.fuel ? real.fuel[k] : this.water[k] ? 0 : 0.6;
+        this.kind[k] = real.kind ? real.kind[k] : 0;
       }
     } else {
       this.elevationRange = 1;
@@ -145,6 +195,8 @@ export class FireSimulation {
           h = (h * 0.25 + h * edge) / 1.25;
           this.height[k] = clamp01(h);
           this.fuelNoise[k] = clamp01(Math.pow(vN(u, v), 0.85) + 0.42);
+          const fN = this.fuelNoise[k];
+          this.kind[k] = fN > 0.66 ? KIND.FOREST_MIXED : fN > 0.48 ? KIND.SHRUB : KIND.GRASS;
         }
       }
     }
@@ -256,6 +308,28 @@ export class FireSimulation {
         fuel[k] = 0;
         state[k] = State.BURNED;
         burnedDelta++;
+      }
+    }
+
+    // Tisons : des braises portées par le vent peuvent franchir routes,
+    // coupures et autres zones incombustibles et allumer un feu de l'autre côté.
+    if (this.spotting && wSpeed > 0.08 && burningCells.length > 0) {
+      const ux = wx / wSpeed, uy = wy / wSpeed;
+      const pSpot = 0.004 * wSpeed;
+      const nb = burningCells.length;
+      for (let idx = 0; idx < nb; idx++) {
+        const k = burningCells[idx];
+        if (this.fuel0[k] < 0.5 || this._rng() > pSpot) continue;
+        const d = 2 + ((this._rng() * 2) | 0);
+        const ti = (k % N) + Math.round(ux * d);
+        const tj = ((k / N) | 0) + Math.round(uy * d);
+        if (ti < 0 || tj < 0 || ti >= N || tj >= N) continue;
+        const t = tj * N + ti;
+        if (state[t] !== State.UNBURNED || fuel[t] < 0.08) continue;
+        state[t] = State.BURNING;
+        burnLeft[t] = Math.round(6 + fuel[t] * 14);
+        burningCells.push(t);
+        ignitions++;
       }
     }
 

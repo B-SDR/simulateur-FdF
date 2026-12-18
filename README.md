@@ -53,9 +53,19 @@ La physique (vent, pente issue du vrai relief en mètres/mètres, hygrométrie) 
   - **Densité végétation (%)** : recharge en combustible de la forêt (appliquée en direct).
   - **Effet de la pente (%)** : accélération de la montée du feu sur les reliefs.
   - **Vitesse (ticks/s)** et **Pause** : contrôle du temps.
+  - **Tisons (sauts de feu)** : des braises portées par le vent peuvent franchir routes et coupures et allumer un feu de l'autre côté.
   - Boutons : réinitialiser le feu, générer un nouveau terrain, allumer au centre.
 
-Indicateurs temps réel : surface brûlée, foyers actifs, temps simulé (1 tick ≈ 2 min).
+Indicateurs temps réel : surface brûlée, foyers actifs, temps simulé (1 tick ≈ 2 min). **Boussole** (le Nord suit l'orientation de la caméra) et **échelle** dynamique en bas à droite.
+
+## Éditeur bac à sable
+
+Le panneau **Éditeur** permet de dessiner le terrain de vos rêves (fonctionne sur le terrain procédural comme sur une carte réelle) :
+
+- **Mode édition** : le glisser peint sur le terrain au lieu d'allumer un feu.
+- **Outils** : végétation basse, végétation haute **feuillus** ou **conifères**, zone pyrotésistante, zone bâtie, **route** (incombustible : coupe-feu, mais les tisons peuvent la franchir), monter/abaisser le relief, effacer (retour au terrain d'origine).
+- **Taille du pinceau** et **ampleur du relief** réglables ; bouton **Tout effacer** pour restaurer le terrain initial.
+- Les arbres 3D et la vue « Occupation du sol » se mettent à jour à chaque trait.
 
 ## Modèle de propagation
 
@@ -79,7 +89,7 @@ P = P₀ × f(combustible) × sécheresse × effet_vent × effet_pente
   de passer à l'état « brûlé » (le sol brûlé est incombustible — coupe-feu naturel).
 
 Le modèle est isolé dans [`src/simulation.js`](src/simulation.js), sans dépendance au rendu ;
-les tests (`test/*.test.js`, 18 au total) vérifient la propagation nominale, l'anisotropie due
+les tests (`test/*.test.js`, 22 au total) vérifient la propagation nominale, l'anisotropie due
 au vent, l'extinction à forte hygrométrie et la réinitialisation.
 
 ## Structure
@@ -93,5 +103,6 @@ au vent, l'extinction à forte hygrométrie et la réinitialisation.
 └── test/
     ├── simulation.test.js  tests du modèle (node --test)
     ├── realMap.test.js     tests de la chaîne cartographique
-    └── clc.test.js        tests classification occupation du sol
+    ├── clc.test.js        tests classification occupation du sol
+    └── editor.test.js     tests éditeur : coupure-feu, tisons, restauration
 ```
