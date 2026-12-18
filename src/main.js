@@ -30,6 +30,24 @@ const params = {
   textureSatellite: true,
   renduTerrain: 'photo',
   arbres3D: true,
+  editActif: false,
+  editOutil: 'basse',
+  editTaille: 3,
+  editRelief: 2,
+  tisons: true,
+};
+
+// Outils de l'éditeur bac à sable : type d'occupation posé + combustible associé.
+const EDIT_TOOLS = {
+  basse: { label: 'Végétation basse', kind: KIND.GRASS, fuel: 0.25 },
+  feuillu: { label: 'Feuillus', kind: KIND.FOREST_LEAF, fuel: 0.85 },
+  conifere: { label: 'Conifères', kind: KIND.FOREST_PINE, fuel: 0.95 },
+  pyro: { label: 'Zone pyrotésistante', kind: KIND.PYRO, fuel: 0.04 },
+  baties: { label: 'Zone bâtie', kind: KIND.URBAN, fuel: 0.02 },
+  route: { label: 'Route (incombustible)', kind: KIND.ROAD, fuel: 0 },
+  plus: { label: 'Monter le relief', relief: 1 },
+  moins: { label: 'Abaisser le relief', relief: -1 },
+  effacer: { label: 'Effacer (retour initial)', erase: true },
 };
 
 const statsEl = document.getElementById('stats');
@@ -82,7 +100,9 @@ let sim = new FireSimulation({
   windDirection: params.ventDirection,
   vegetation: params.vegetation / 100,
   slopeGain: params.effetPente / 100,
+  spotting: params.tisons,
 });
+sim.beginEditBackup();
 
 const half = WORLD / 2;
 const cellAt = (x, z) => [Math.floor((x + half) / CELL), Math.floor((z + half) / CELL)];
@@ -105,7 +125,8 @@ let realScale = 14;
 let isRealMap = false;
 let satTexture = null;
 let loadToken = 0;
-let landKindArr = null;
+let lastBboxM = 0;
+const PROC_M_PER_UNIT = 20; // échelle indicative du terrain procédural (~2,5 km de côté)
 let terrainFullDirty = true;
 let terrainLastTick = -1;
 let treeDirty = true;
@@ -157,17 +178,13 @@ function buildTrees() {
     for (let i = 0; i < N && n < TREE_CAP; i++) {
       const k = j * N + i;
       let density = 0, sizeMul = 1;
-      if (landKindArr) {
-        const kind = landKindArr[k];
-        if (kind === KIND.FOREST_PINE || kind === KIND.FOREST_LEAF || kind === KIND.FOREST_MIXED) { density = 0.85; }
-        else if (kind === KIND.SHRUB) { density = 0.55; sizeMul = 0.55; }
-        else if (kind === KIND.GRASS) { density = 0.18; sizeMul = 0.4; }
-        else if (kind === KIND.AGRI) { density = 0.05; sizeMul = 0.7; }
-        else if (kind === KIND.UNKNOWN) { density = sim.fuel0[k] >= 0.45 ? 0.5 : 0; }
-        if (density === 0 || rand() >= density) continue;
-      } else {
-        if (sim.fuel0[k] < 0.4 || rand() > 0.2) continue;
-      }
+      const kind = sim.kind[k];
+      if (kind === KIND.FOREST_PINE || kind === KIND.FOREST_LEAF || kind === KIND.FOREST_MIXED) { density = 0.85; }
+      else if (kind === KIND.SHRUB) { density = 0.55; sizeMul = 0.55; }
+      else if (kind === KIND.GRASS) { density = 0.18; sizeMul = 0.4; }
+      else if (kind === KIND.AGRI) { density = 0.05; sizeMul = 0.7; }
+      else if (kind === KIND.UNKNOWN) { density = sim.fuel0[k] >= 0.45 ? 0.5 : 0; }
+      if (density === 0 || rand() >= density) continue;
       const x = -half + (i + 0.5) * CELL, z = -half + (j + 0.5) * CELL;
       const scale = (0.7 + sim.fuel0[k] * 0.25 + rand() * 0.5) * sizeMul;
       _p.set(x + (rand() - 0.5) * CELL * 1.2, sim.height[k] * visScale - 0.1, z + (rand() - 0.5) * CELL * 1.2);
@@ -176,8 +193,8 @@ function buildTrees() {
       trees.setMatrixAt(n, _m4.compose(_p, _q, _s));
       treeCell[n] = k;
       let r0 = 0.13, g0 = 0.38, b0 = 0.13;
-      if (landKindArr) {
-        const kind = landKindArr[k];
+      {
+        const kind = sim.kind[k];
         if (kind === KIND.FOREST_LEAF) { r0 = 0.14, g0 = 0.42, b0 = 0.13; }
         else if (kind === KIND.FOREST_PINE) { r0 = 0.04, g0 = 0.28, b0 = 0.14; }
         else if (kind === KIND.FOREST_MIXED) { r0 = 0.10, g0 = 0.35, b0 = 0.14; }
@@ -276,24 +293,97 @@ scene.add(smokePoints);
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 let downX = 0, downY = 0, downT = 0;
+let painting = false, paintedSomething = false, paintedRelief = false;
+
+function pickCell(e) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  const hit = raycaster.intersectObject(terrain, false)[0];
+  if (!hit) return null;
+  const [i, j] = cellAt(hit.point.x, hit.point.z);
+  return { i, j };
+}
+
+function paintAt(ci, cj) {
+  const tool = EDIT_TOOLS[params.editOutil] || EDIT_TOOLS.basse;
+  const r = Math.round(params.editTaille);
+  const backup = sim._backup;
+  let touched = false;
+  for (let dj = -r; dj <= r; dj++) {
+    const jj = cj + dj;
+    if (jj < 0 || jj >= N) continue;
+    for (let di = -r; di <= r; di++) {
+      const ii = ci + di;
+      if (ii < 0 || ii >= N) continue;
+      if (di * di + dj * dj > r * r) continue;
+      const k = jj * N + ii;
+      if (tool.erase) {
+        if (!backup) continue;
+        if (sim.state[k] !== State.UNBURNED) continue;
+        sim.fuel0[k] = backup.fuel0[k];
+        sim.fuel[k] = backup.fuel0[k];
+        if (backup.kind && sim.kind) sim.kind[k] = backup.kind[k];
+        sim.height[k] = backup.height[k];
+        touched = true;
+      } else if (tool.relief) {
+        sim.shiftCellHeight(k, tool.relief * params.editRelief / 400);
+        touched = true;
+        paintedRelief = true;
+      } else {
+        sim.paintCell(k, tool.kind, tool.fuel);
+        touched = true;
+      }
+    }
+  }
+  if (touched) {
+    paintedSomething = true;
+    markDirty();
+    if (paintedRelief) applyHeights();
+  }
+}
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
   downX = e.clientX;
   downY = e.clientY;
   downT = performance.now();
+  if (params.editActif && e.button === 0) {
+    const p = pickCell(e);
+    if (p) {
+      painting = true;
+      paintedSomething = false;
+      paintedRelief = false;
+      controls.enabled = false; // le pinceau prend le pas sur la rotation caméra
+      paintAt(p.i, p.j);
+    }
+  }
 });
 
-renderer.domElement.addEventListener('pointerup', (e) => {
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!painting) return;
+  const p = pickCell(e);
+  if (p) paintAt(p.i, p.j);
+});
+
+window.addEventListener('pointerup', (e) => {
+  if (painting) {
+    painting = false;
+    controls.enabled = true;
+    if (paintedSomething) {
+      markDirty();
+      buildTrees();
+      if (paintedRelief) applyHeights();
+      flashStats('Terrain modifié');
+    }
+    return;
+  }
   const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
   if (moved > 6 || performance.now() - downT > 600) return;
-  pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
-  pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
-  raycaster.setFromCamera(pointer, camera);
-  const hit = raycaster.intersectObject(terrain, false)[0];
-  if (!hit) return;
-  const [i, j] = cellAt(hit.point.x, hit.point.z);
+  const p = pickCell(e);
+  if (!p) return;
   markDirty();
-  const n = sim.igniteArea(i, j, 1);
+  const n = sim.igniteArea(p.i, p.j, 1);
   if (n > 0) {
     hintEl.classList.add('hidden');
     flashStats('Feu allumé !');
@@ -353,8 +443,8 @@ function updateTerrainColors(time) {
         terrainColors[c + 2] = 0.38;
         continue;
       }
-      if (params.renduTerrain === 'occupation' && landKindArr) {
-        const kc = KIND_COLORS[landKindArr[k]] || KIND_COLORS[0];
+      if (params.renduTerrain === 'occupation') {
+        const kc = KIND_COLORS[sim.kind[k]] || KIND_COLORS[0];
         const jv = 0.92 + cellHash[k] * 0.16;
         terrainColors[c] = kc[0] * jv;
         terrainColors[c + 1] = kc[1] * jv;
@@ -486,6 +576,7 @@ const fConditions = gui.addFolder('Conditions météo');
 fConditions.add(params, 'humidite', 0, 100, 1).name('Hygrométrie (%)').onChange((v) => sim.setHumidity(v / 100));
 fConditions.add(params, 'ventVitesse', 0, 80, 1).name('Vent (km/h)').onChange((v) => sim.setWind(params.ventDirection, v));
 fConditions.add(params, 'ventDirection', 0, 360, 5).name('Direction du vent (°)').onChange((v) => sim.setWind(v, params.ventVitesse));
+fConditions.add(params, 'tisons').name('Tisons (sauts de feu)').onChange((v) => { sim.spotting = v; });
 const fTerrain = gui.addFolder('Terrain & végétation');
 fTerrain.add(params, 'vegetation', 0, 100, 1).name('Densité végétation (%)').onChange((v) => {
   sim.setVegetation(v / 100);
@@ -561,6 +652,37 @@ fCarte.add(params, 'arbres3D').name('Arbres 3D').onChange((v) => {
 fCarte.add({ load: () => loadRealMap() }, 'load').name('Charger la carte réelle');
 fCarte.close();
 
+const fEdit = gui.addFolder('Éditeur (bac à sable)');
+fEdit.add(params, 'editActif').name('Mode édition').onChange((v) => {
+  hintEl.classList.remove('hidden');
+  hintEl.textContent = v
+    ? 'Pinceau : peignez sur le terrain (glisser) — molette pour zoomer'
+    : 'Cliquez sur le terrain pour allumer un feu — molette / clic droit pour naviguer';
+});
+fEdit.add(params, 'editOutil', {
+  'Végétation basse': 'basse',
+  'Végétation haute — feuillus': 'feuillu',
+  'Végétation haute — conifères': 'conifere',
+  'Zone pyrotésistante': 'pyro',
+  'Zone bâtie': 'baties',
+  'Route (coupe-feu)': 'route',
+  'Monter le relief': 'plus',
+  'Abaisser le relief': 'moins',
+  'Effacer (retour initial)': 'effacer',
+}).name('Outil');
+fEdit.add(params, 'editTaille', 1, 10, 1).name('Taille du pinceau');
+fEdit.add(params, 'editRelief', 0.5, 5, 0.5).name('Ampleur du relief');
+fEdit.add({
+  reset: () => {
+    sim.restoreEdit();
+    markDirty();
+    applyHeights();
+    buildTrees();
+    flashStats("Retouches effacées : terrain d'origine restauré");
+  },
+}, 'reset').name('Tout effacer');
+fEdit.close();
+
 function setVerticalScale() {
   visScale = isRealMap ? realScale * params.exageration : sim.heightScale;
   applyHeights();
@@ -598,8 +720,11 @@ async function loadRealMap() {
       realHeightM: data.heightsM,
       realFuel: data.fuels,
       realWater: data.water,
+      realKind: data.landKind,
+      spotting: params.tisons,
     });
-    landKindArr = data.landKind;
+    sim.beginEditBackup();
+    lastBboxM = data.bbox.sizeM;
     markDirty();
     realScale = sim.heightScale;
     isRealMap = true;
@@ -634,7 +759,7 @@ function loadProcedural(seed) {
   isRealMap = false;
   if (satTexture) satTexture.dispose();
   satTexture = null;
-  landKindArr = null;
+  lastBboxM = 0;
   markDirty();
   terrainMat.map = null;
   terrainMat.needsUpdate = true;
@@ -646,7 +771,9 @@ function loadProcedural(seed) {
     windDirection: params.ventDirection,
     vegetation: params.vegetation / 100,
     slopeGain: params.effetPente / 100,
+    spotting: params.tisons,
   });
+  sim.beginEditBackup();
   setVerticalScale();
   buildTrees();
   updateTerrainColors(0);
@@ -658,6 +785,41 @@ function regen() {
     loadRealMap();
   } else {
     loadProcedural(params.seed);
+  }
+}
+
+// HUD : boussole (nord de la scène projeté à l'écran) + échelle dynamique
+const compassNeedle = document.getElementById('compass-needle');
+const scaleBar = document.getElementById('scale-bar');
+const scaleLabel = document.getElementById('scale-label');
+const _pv1 = new THREE.Vector3();
+const _pv2 = new THREE.Vector3();
+const _north = new THREE.Vector3(0, 0, 1); // world z = nord
+const _east = new THREE.Vector3(1, 0, 0); // world x = est
+
+function updateHUD() {
+  if (compassNeedle) {
+    _pv1.copy(controls.target).project(camera);
+    _pv2.copy(controls.target).add(_north).project(camera);
+    const ang = (Math.atan2(_pv2.x - _pv1.x, _pv2.y - _pv1.y) * 180) / Math.PI;
+    compassNeedle.style.transform = 'rotate(' + ang.toFixed(1) + 'deg)';
+  }
+  if (scaleBar && scaleLabel) {
+    _pv1.copy(controls.target).project(camera);
+    _pv2.copy(controls.target).add(_east).project(camera);
+    const pxPerUnit = (Math.abs(_pv2.x - _pv1.x) / 2) * renderer.domElement.clientWidth;
+    if (pxPerUnit > 1e-6) {
+      const mPerUnit = isRealMap ? lastBboxM / WORLD : PROC_M_PER_UNIT;
+      const raw = pxPerUnit * mPerUnit * 140; // largeur cible ~ 140 px
+      const pow = Math.pow(10, Math.floor(Math.log10(Math.max(raw, 1e-6))));
+      let nice = 10 * pow;
+      for (const x of [1, 2, 5, 10]) {
+        if (Math.abs(x * pow - raw) < Math.abs(nice - raw)) nice = x * pow;
+      }
+      const px = Math.max(24, Math.min(340, nice / (pxPerUnit * mPerUnit)));
+      scaleBar.style.width = px.toFixed(0) + 'px';
+      scaleLabel.textContent = nice >= 1000 ? (nice / 1000).toLocaleString('fr-FR') + ' km' : nice + ' m';
+    }
   }
 }
 
@@ -689,6 +851,7 @@ function animate() {
   updateTreeColors(time);
   updateParticles(time);
   controls.update();
+  updateHUD();
   renderer.render(scene, camera);
   statTimer += dt;
   if (statTimer > 0.25) {
