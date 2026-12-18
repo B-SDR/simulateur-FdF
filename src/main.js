@@ -85,7 +85,6 @@ let sim = new FireSimulation({
 });
 
 const half = WORLD / 2;
-const cellWorld = (i, j) => [-half + (i + 0.5) * CELL, -half + (j + 0.5) * CELL];
 const cellAt = (x, z) => [Math.floor((x + half) / CELL), Math.floor((z + half) / CELL)];
 
 const terrainGeo = new THREE.PlaneGeometry(WORLD, WORLD, N - 1, N - 1);
@@ -107,6 +106,14 @@ let isRealMap = false;
 let satTexture = null;
 let loadToken = 0;
 let landKindArr = null;
+let terrainFullDirty = true;
+let terrainLastTick = -1;
+let treeDirty = true;
+let treeLastTick = -1;
+function markDirty() {
+  terrainFullDirty = true;
+  treeDirty = true;
+}
 
 function applyHeights() {
   for (let k = 0; k < N * N; k++) terrainPos.setY(k, sim.height[k] * visScale);
@@ -126,11 +133,13 @@ scene.add(trees);
 const treeCell = new Int32Array(TREE_CAP);
 const treeBase = new Float32Array(TREE_CAP * 3);
 const treeColor = new Float32Array(TREE_CAP * 3);
+trees.instanceColor = new THREE.InstancedBufferAttribute(treeColor, 3);
 const _m4 = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _s = new THREE.Vector3();
 const _p = new THREE.Vector3();
 const _c = new THREE.Color();
+const _up = new THREE.Vector3(0, 1, 0);
 
 function buildTrees() {
   if (!params.arbres3D) {
@@ -159,10 +168,10 @@ function buildTrees() {
       } else {
         if (sim.fuel0[k] < 0.4 || rand() > 0.2) continue;
       }
-      const [x, z] = cellWorld(i, j);
+      const x = -half + (i + 0.5) * CELL, z = -half + (j + 0.5) * CELL;
       const scale = (0.7 + sim.fuel0[k] * 0.25 + rand() * 0.5) * sizeMul;
       _p.set(x + (rand() - 0.5) * CELL * 1.2, sim.height[k] * visScale - 0.1, z + (rand() - 0.5) * CELL * 1.2);
-      _q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rand() * Math.PI * 2);
+      _q.setFromAxisAngle(_up, rand() * Math.PI * 2);
       _s.setScalar(scale);
       trees.setMatrixAt(n, _m4.compose(_p, _q, _s));
       treeCell[n] = k;
@@ -187,8 +196,9 @@ function buildTrees() {
   }
   trees.count = n;
   trees.instanceMatrix.needsUpdate = true;
-  trees.instanceColor = new THREE.InstancedBufferAttribute(treeColor, 3);
   trees.instanceColor.needsUpdate = true;
+  treeDirty = true;
+  treeLastTick = -1;
 }
 
 applyHeights();
@@ -282,6 +292,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   const hit = raycaster.intersectObject(terrain, false)[0];
   if (!hit) return;
   const [i, j] = cellAt(hit.point.x, hit.point.z);
+  markDirty();
   const n = sim.igniteArea(i, j, 1);
   if (n > 0) {
     hintEl.classList.add('hidden');
@@ -302,6 +313,24 @@ let burnedCellCount = 0;
 
 function updateTerrainColors(time) {
   const st = sim.state;
+  const tickChanged = sim.tickIndex !== terrainLastTick;
+  if (!terrainFullDirty && !tickChanged) {
+    if (!sim.burningCells.length) return;
+    const list = sim.burningCells;
+    for (let c = 0; c < list.length; c++) {
+      const k = list[c];
+      if (st[k] !== State.BURNING) continue;
+      const flick = 0.5 + 0.5 * Math.sin(time * 21 + cellHash[k] * 40);
+      const o = k * 3;
+      terrainColors[o] = 0.55 + flick * 0.45;
+      terrainColors[o + 1] = 0.14 + flick * 0.5;
+      terrainColors[o + 2] = 0.02 + flick * 0.25;
+    }
+    terrainGeo.attributes.color.needsUpdate = true;
+    return;
+  }
+  terrainLastTick = sim.tickIndex;
+  terrainFullDirty = false;
   const fuel = sim.fuel;
   let burned = 0;
   for (let k = 0, c = 0; k < N * N; k++, c += 3) {
@@ -350,8 +379,12 @@ function updateTerrainColors(time) {
 }
 
 function updateTreeColors(time) {
-  const st = sim.state;
   const n = trees.count;
+  if (!n) return;
+  if (!treeDirty && sim.tickIndex === treeLastTick && sim.burningCells.length === 0) return;
+  treeLastTick = sim.tickIndex;
+  treeDirty = false;
+  const st = sim.state;
   for (let t = 0; t < n; t++) {
     const k = treeCell[t];
     const s = st[k];
@@ -384,7 +417,7 @@ function updateParticles(time) {
     const k = list[c];
     const i = k % N, j = (k / N) | 0;
     const hx = cellHash[k];
-    const [x, z] = cellWorld(i, j);
+    const x = -half + (i + 0.5) * CELL, z = -half + (j + 0.5) * CELL;
     const baseY = sim.height[k] * visScale;
     const rise = 1.4 + sim.fuel0[k] * 2.6;
     for (let q = 0; q < FIRE_PARTICLES_PER_CELL; q++) {
@@ -414,7 +447,7 @@ function updateParticles(time) {
     const k = list[c];
     const i = k % N, j = (k / N) | 0;
     const hx = cellHash[k];
-    const [x, z] = cellWorld(i, j);
+    const x = -half + (i + 0.5) * CELL, z = -half + (j + 0.5) * CELL;
     const baseY = sim.height[k] * visScale;
     const life = (time * 0.28 + hx * 5.31) % 1;
     const drift = life * (6 + wNorm * 16);
@@ -435,7 +468,7 @@ function updateParticles(time) {
     let cnt = 0;
     for (let c = 0; c < list.length; c += step) {
       const k = list[c];
-      const [x, z] = cellWorld(k % N, (k / N) | 0);
+      const x = -half + ((k % N) + 0.5) * CELL, z = -half + (((k / N) | 0) + 0.5) * CELL;
       cx += x;
       cy += sim.height[k] * visScale;
       cz += z;
@@ -454,12 +487,15 @@ fConditions.add(params, 'humidite', 0, 100, 1).name('Hygrométrie (%)').onChange
 fConditions.add(params, 'ventVitesse', 0, 80, 1).name('Vent (km/h)').onChange((v) => sim.setWind(params.ventDirection, v));
 fConditions.add(params, 'ventDirection', 0, 360, 5).name('Direction du vent (°)').onChange((v) => sim.setWind(v, params.ventVitesse));
 const fTerrain = gui.addFolder('Terrain & végétation');
-fTerrain.add(params, 'vegetation', 0, 100, 1).name('Densité végétation (%)').onChange((v) => sim.setVegetation(v / 100));
+fTerrain.add(params, 'vegetation', 0, 100, 1).name('Densité végétation (%)').onChange((v) => {
+  sim.setVegetation(v / 100);
+  terrainFullDirty = true;
+});
 fTerrain.add(params, 'effetPente', 0, 100, 1).name('Effet de la pente (%)').onChange((v) => sim.setSlopeGain(v / 100));
 const fSim = gui.addFolder('Simulation');
 fSim.add(params, 'vitesse', 0, 60, 1).name('Vitesse (ticks/s)');
 fSim.add(params, 'pause').name('Pause');
-fSim.add({ reset: () => { sim.resetFire(); } }, 'reset').name('Réinitialiser le feu');
+fSim.add({ reset: () => { sim.resetFire(); markDirty(); } }, 'reset').name('Réinitialiser le feu');
 fSim.add({ regen: () => regen() }, 'regen').name('Nouveau terrain');
 fSim.add({ ignite: () => sim.igniteArea(N / 2, N / 2, 2) }, 'ignite').name('Feu au centre');
 fConditions.close();
@@ -506,6 +542,7 @@ fCarte
 fCarte.add(params, 'textureSatellite').name('Texture satellite').onChange((v) => {
   terrainMat.map = v && isRealMap && satTexture && params.renduTerrain === 'photo' ? satTexture : null;
   terrainMat.needsUpdate = true;
+  terrainFullDirty = true;
   updateTerrainColors(0);
 });
 fCarte
@@ -514,6 +551,7 @@ fCarte
   .onChange(() => {
     terrainMat.map = params.renduTerrain === 'photo' && params.textureSatellite && isRealMap ? satTexture : null;
     terrainMat.needsUpdate = true;
+    terrainFullDirty = true;
     updateTerrainColors(0);
   });
 fCarte.add(params, 'arbres3D').name('Arbres 3D').onChange((v) => {
@@ -562,8 +600,10 @@ async function loadRealMap() {
       realWater: data.water,
     });
     landKindArr = data.landKind;
+    markDirty();
     realScale = sim.heightScale;
     isRealMap = true;
+    if (satTexture) satTexture.dispose();
     satTexture = new THREE.CanvasTexture(data.textureCanvas);
     satTexture.colorSpace = THREE.SRGBColorSpace;
     satTexture.anisotropy = 4;
@@ -592,8 +632,10 @@ async function loadRealMap() {
 function loadProcedural(seed) {
   params.seed = seed;
   isRealMap = false;
+  if (satTexture) satTexture.dispose();
   satTexture = null;
   landKindArr = null;
+  markDirty();
   terrainMat.map = null;
   terrainMat.needsUpdate = true;
   sim = new FireSimulation({
