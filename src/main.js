@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
-import { FireSimulation, State } from './simulation.js';
-import { loadRealTerrain, PRESETS, KIND, KIND_COLORS } from './realMap.js';
+import { FireSimulation, State } from './simulation.js?v=8';
+import { loadRealTerrain, PRESETS, KIND, KIND_COLORS } from './realMap.js?v=8';
 
 const N = 128;
 const WORLD = 140;

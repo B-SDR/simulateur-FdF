@@ -1,4 +1,4 @@
-import { KIND } from './realMap.js';
+import { KIND } from './realMap.js?v=8';
 
 export const State = { UNBURNED: 0, BURNING: 1, BURNED: 2 };
 
